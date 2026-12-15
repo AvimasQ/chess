@@ -2,7 +2,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 
-class AppError(BaseException):
+class AppError(Exception):
     pass
 class GameError(AppError):
     pass
@@ -26,7 +26,8 @@ class IllegalMoveError(PosError):
 
 def _verify_pos(row:int, col:int) -> bool:
     if not isinstance(row, int) or not isinstance(col, int):
-        raise PosTypeError(f"Значения позиции должны быть int, получено: row - {type(row).__name__}, col - {type(col).__name__}")
+        raise PosTypeError(f"Значения позиции должны быть int, получено: "
+                           f"row - {type(row).__name__}, col - {type(col).__name__}")
     return 0 <= row < 8 and 0 <= col < 8
 
 def _char_to_piece(char:str) -> Piece|None:
@@ -85,7 +86,8 @@ class Piece(ABC):
     def __init__(self, color):
         self.color = color
 
-    def _trace(self, board:Board, row:int, col:int, vectors:list[tuple[int,int]], trace_range:int = 8) -> list[tuple[int,int]]:
+    def _trace(self, board:Board, row:int, col:int, vectors:list[tuple[int,int]], trace_range:int = 8)\
+                                                                                -> list[tuple[int,int]]:
         if not _verify_pos(row, col):
             raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
         valid_moves = []
@@ -120,26 +122,29 @@ class Pawn(Piece):
         self.can_transform = False
 
     def check_en_passant(self, row:int, col:int, board:Board)->list[tuple[int,int]]:
+        direction = -1 if self.color == 'w' else 1
         if not _verify_pos(row, col):
             raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
         moves = []
-        right, left = None, None
+        row_after = row + direction
         if _verify_pos(row, col+1):
             right = board.get_piece(row, col+1)
             if isinstance(right, Pawn):
-                if right.can_be_taken_en_passant and right.color != self.color:
-                    moves.append((row+1, col+1))
+                if right.can_be_taken_en_passant and right.color != self.color and _verify_pos(row_after, col+1)\
+                                                                    and board.get_piece(row_after, col+1) is None:
+                    moves.append((row_after, col+1))
         if _verify_pos(row, col-1):
             left = board.get_piece(row, col - 1)
             if isinstance(left, Pawn):
-                if left.can_be_taken_en_passant and left.color != self.color:
-                    moves.append((row + 1, col - 1))
+                if left.can_be_taken_en_passant and left.color != self.color and _verify_pos(row_after, col-1)\
+                                                                    and board.get_piece(row_after, col-1) is None:
+                    moves.append((row_after, col - 1))
+        return moves
 
     def check_capture(self, row:int, col:int, board:Board)->list[tuple[int,int]]:
-        if not _verify_pos(row, col):
-            raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
+        direction = -1 if self.color == 'w' else 1
         moves = []
-        for v in [(1,1), (1,-1)]:
+        for v in [(direction,1), (direction,-1)]:
             if not _verify_pos(row+v[0], col+v[1]):
                 continue
             piece = board.get_piece(row+v[0], col+v[1])
@@ -150,16 +155,21 @@ class Pawn(Piece):
             moves.append((row+v[0], col+v[1]))
         return moves
 
-    def possible_moves(self, row:int, col:int, board:Board) -> list[tuple[int,int]]:
-        if not _verify_pos(row, col):
-            raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
-        moves_of_piece = [(1,0)]
-        if not self.has_moved:
-            moves_of_piece.append((2,0))
+    def possible_moves(self, row: int, col: int, board: Board) -> list[tuple[int, int]]:
+        direction = -1 if self.color == "w" else 1
+        start_row = 6 if self.color == "w" else 1
         moves = []
-        for move in moves_of_piece:
-            moves.append((row+move[0], col+move[1]))
-        return moves + self.check_capture(row, col, board) + self.check_en_passant(row, col, board)
+        dmove = row + direction
+        if _verify_pos(dmove, col) and board.get_piece(dmove, col) is None:
+            moves.append((dmove, col))
+            if not self.has_moved and row == start_row:
+                smove = row + 2 * direction
+                if board.get_piece(smove, col) is None:
+                    moves.append((smove, col))
+
+        moves += self.check_capture(row, col, board)
+        moves += self.check_en_passant(row, col, board)
+        return moves
 
 
 class King(Piece):
