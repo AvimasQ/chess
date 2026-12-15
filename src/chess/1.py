@@ -1,7 +1,8 @@
 from __future__ import annotations
+from abc import ABC, abstractmethod
 
 
-class AppError(Exception):
+class AppError(BaseException):
     pass
 class GameError(AppError):
     pass
@@ -13,15 +14,19 @@ class LayoutSizeError(LayoutError):
     pass
 class UnknownPieceError(LayoutError):
     pass
-class MoveError(GameError):
+class PosError(GameError):
     pass
-class OutOfBoardError(MoveError):
+class PosTypeError(PosError):
     pass
-class IllegalMoveError(MoveError):
+class OutOfBoardError(PosError):
+    pass
+class IllegalMoveError(PosError):
     pass
 
 
 def _verify_pos(row:int, col:int) -> bool:
+    if not isinstance(row, int) or not isinstance(col, int):
+        raise PosTypeError(f"Значения позиции должны быть int, получено: row - {type(row).__name__}, col - {type(col).__name__}")
     return 0 <= row < 8 and 0 <= col < 8
 
 def _char_to_piece(char:str) -> Piece|None:
@@ -42,8 +47,6 @@ def _verify_layout(layout:list[list[str]]) -> None:
         raise LayoutTypeError("Layout должен быть list[list[str]]")
 
 
-
-
 class Board:
     _board:list[list[Piece|None]]
 
@@ -55,7 +58,7 @@ class Board:
             raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
         self._board[row][col] = piece
 
-    def _get_piece(self, row, col) -> Piece|None:
+    def get_piece(self, row, col) -> Piece|None:
         if not _verify_pos(row, col):
             raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
         return self._board[row][col]
@@ -72,30 +75,91 @@ def ng_board(layout:list[list[str]]) -> Board:
     return board
 
 
-
-class Piece:
+class Piece(ABC):
     color:str
+
+    _STRAIGHTS = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+    _DIAGONALS = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+    _BOTH = _STRAIGHTS + _DIAGONALS
 
     def __init__(self, color):
         self.color = color
 
+    def _trace(self, board:Board, row:int, col:int, vectors:list[tuple[int,int]], trace_range:int = 8) -> list[tuple[int,int]]:
+        if not _verify_pos(row, col):
+            raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
+        valid_moves = []
+        for v in vectors:
+            for pos in range(1,trace_range):
+                if not _verify_pos(row+pos*v[0], col+pos*v[1]):
+                    break
+                piece = board.get_piece(row + pos * v[0], col + pos * v[1])
+                if piece is None:
+                    valid_moves.append((row+pos*v[0],col+pos*v[1]))
+                    continue
+                if piece.color != self.color:
+                    valid_moves.append((row + pos * v[0],col + pos * v[1]))
+                break
+        return valid_moves
 
-    def _trace_straight(self, dst_row:int, dst_col:int) -> list[list[int]]:
+    @abstractmethod
+    def possible_moves(self, row:int, col:int, board:Board)->list[tuple[int,int]]:
         pass
-
-    def _trace_diagonal(self, row:int, col:int):
-        pass
+        #Составление списка легальных ходов(позиций) для фигуры.
 
 
 class Pawn(Piece):
-    can_en_passant:bool
+    can_be_taken_en_passant:bool
+    has_moved:bool
+    can_transform:bool
 
     def __init__(self, color:str):
         super().__init__(color)
-        self.can_en_passant = False
+        self.can_be_taken_en_passant = False
+        self.has_moved = False
+        self.can_transform = False
 
-    def possible_moves(self, row:int, col:int):
-        pass
+    def check_en_passant(self, row:int, col:int, board:Board)->list[tuple[int,int]]:
+        if not _verify_pos(row, col):
+            raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
+        moves = []
+        right, left = None, None
+        if _verify_pos(row, col+1):
+            right = board.get_piece(row, col+1)
+            if isinstance(right, Pawn):
+                if right.can_be_taken_en_passant and right.color != self.color:
+                    moves.append((row+1, col+1))
+        if _verify_pos(row, col-1):
+            left = board.get_piece(row, col - 1)
+            if isinstance(left, Pawn):
+                if left.can_be_taken_en_passant and left.color != self.color:
+                    moves.append((row + 1, col - 1))
+
+    def check_capture(self, row:int, col:int, board:Board)->list[tuple[int,int]]:
+        if not _verify_pos(row, col):
+            raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
+        moves = []
+        for v in [(1,1), (1,-1)]:
+            if not _verify_pos(row+v[0], col+v[1]):
+                continue
+            piece = board.get_piece(row+v[0], col+v[1])
+            if piece is None:
+                continue
+            if piece.color == self.color:
+                continue
+            moves.append((row+v[0], col+v[1]))
+        return moves
+
+    def possible_moves(self, row:int, col:int, board:Board) -> list[tuple[int,int]]:
+        if not _verify_pos(row, col):
+            raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
+        moves_of_piece = [(1,0)]
+        if not self.has_moved:
+            moves_of_piece.append((2,0))
+        moves = []
+        for move in moves_of_piece:
+            moves.append((row+move[0], col+move[1]))
+        return moves + self.check_capture(row, col, board) + self.check_en_passant(row, col, board)
 
 
 class King(Piece):
