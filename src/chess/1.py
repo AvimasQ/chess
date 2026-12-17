@@ -50,9 +50,11 @@ def _verify_layout(layout:list[list[str]]) -> None:
 
 class Board:
     _board:list[list[Piece|EmptySpace]]
+    last_move_color:str|None
 
     def __init__(self):
         self._board = [[EmptySpace() for _ in range(8)] for _ in range(8)]
+        self.last_move_color = None
 
     def _set_piece(self, piece:Piece|EmptySpace, row:int, col:int):
         if not _verify_pos(row, col):
@@ -63,6 +65,42 @@ class Board:
         if not _verify_pos(row, col):
             raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
         return self._board[row][col]
+
+    def calculate_attacks(self) -> None:
+        for row in range(8):
+            for col in range(8):
+                cell = self._board[row][col]
+                cell.is_attacked['w'] = False
+                cell.is_attacked['b'] = False
+        for row in range(8):
+            for col in range(8):
+                piece = self._board[row][col]
+                if piece.is_empty:
+                    continue
+                for r, c in piece.attacks(row, col, self):
+                    self._board[r][c].is_attacked[piece.color] = True
+
+    def _find_king(self, color:str) -> tuple[int, int] | None:
+        for row in range(8):
+            for col in range(8):
+                piece = self._board[row][col]
+                if isinstance(piece, King) and piece.color == color:
+                    return row, col
+        return None
+
+    def verify_board(self) -> None:
+        if self.last_move_color is not None and self.last_move_color not in ('w', 'b'):
+            raise GameError(f"Неизвестный цвет последнего хода: {self.last_move_color}")
+        self.calculate_attacks()
+        if self.last_move_color is None:
+            return
+        pos = self._find_king(self.last_move_color)
+        if pos is None:
+            raise IllegalMoveError(f"На доске нет короля цвета {self.last_move_color}")
+        row, col = pos
+        opponent = EmptySpace._OPPONENT[self.last_move_color]
+        if self._board[row][col].is_attacked[opponent]:
+            raise IllegalMoveError(f"Король цвета {self.last_move_color} находится под шахом после своего хода")
 
 
 def ng_board(layout:list[list[str]]) -> Board:
@@ -113,8 +151,8 @@ class Piece(ABC, EmptySpace):
         super().__init__()
         self.color = color
 
-    def _trace(self, board:Board, row:int, col:int, vectors:list[tuple[int,int]], trace_range:int = 8)\
-                                                                                -> list[tuple[int,int]]:
+    def _trace(self, board:Board, row:int, col:int, vectors:list[tuple[int,int]], trace_range:int = 8,
+               include_own:bool = False) -> list[tuple[int,int]]:
         if not _verify_pos(row, col):
             raise OutOfBoardError(f"Позиция ({row},{col}) находится за пределами игровой доски")
         valid_moves = []
@@ -126,7 +164,7 @@ class Piece(ABC, EmptySpace):
                 if piece.is_empty:
                     valid_moves.append((row+pos*v[0],col+pos*v[1]))
                     continue
-                if piece.color != self.color:
+                if piece.color != self.color or include_own:
                     valid_moves.append((row + pos * v[0],col + pos * v[1]))
                 break
         return valid_moves
@@ -135,6 +173,10 @@ class Piece(ABC, EmptySpace):
     def possible_moves(self, row:int, col:int, board:Board)->list[tuple[int,int]]:
         return []
         #Составление списка легальных ходов(позиций) для фигуры.
+
+    @abstractmethod
+    def attacks(self, row:int, col:int, board:Board) -> list[tuple[int, int]]:
+        return []
 
 
 
@@ -169,6 +211,11 @@ class Pawn(Piece):
                     moves.append((row_after, col - 1))
         return moves
 
+    def attacks(self, row:int, col:int, board:Board) -> list[tuple[int, int]]:
+        direction = -1 if self.color == 'w' else 1
+        return [(row + direction, col + dc) for dc in (1, -1)
+                if _verify_pos(row + direction, col + dc)]
+
     def check_capture(self, row:int, col:int, board:Board)->list[tuple[int,int]]:
         direction = -1 if self.color == 'w' else 1
         moves = []
@@ -176,9 +223,7 @@ class Pawn(Piece):
             if not _verify_pos(row+v[0], col+v[1]):
                 continue
             piece = board.get_piece(row+v[0], col+v[1])
-            if not piece.is_empty:
-                continue
-            if piece.color == self.color:
+            if piece.is_empty or piece.color != self._OPPONENT[self.color]:
                 continue
             moves.append((row+v[0], col+v[1]))
         return moves
@@ -192,7 +237,7 @@ class Pawn(Piece):
             moves.append((dmove, col))
             if not self.has_moved and row == start_row:
                 smove = row + 2 * direction
-                if not board.get_piece(smove, col).is_empty:
+                if board.get_piece(smove, col).is_empty:
                     moves.append((smove, col))
 
         moves += self.check_capture(row, col, board)
@@ -207,9 +252,34 @@ class King(Piece):
         super().__init__(color)
         self.has_moved = False
 
+    def attacks(self, row:int, col:int, board:Board) -> list[tuple[int, int]]:
+        return self._trace(board, row, col, self._BOTH, 2, include_own=True)
+
+    def check_castling(self, row:int, col:int, board:Board) -> list[tuple[int, int]]:
+        if self.has_moved:
+            return []
+        opponent = self._OPPONENT[self.color]
+        moves = []
+        for rook_col, move_col in ((0, col - 2), (7, col + 2)):
+            rook = board.get_piece(row, rook_col)
+            if not isinstance(rook, Rook) or rook.color != self.color or rook.has_moved:
+                continue
+            step = 1 if rook_col > col else -1
+            between = range(col + step, rook_col, step)
+            if not all(board.get_piece(row, c).is_empty for c in between):
+                continue
+            path = (col, col + step, col + 2 * step)
+            if not all(_verify_pos(row, c) for c in path):
+                continue
+            if all(not board.get_piece(row, c).is_attacked[opponent] for c in path):
+                moves.append((row, move_col))
+        return moves
+
     def possible_moves(self, row:int, col:int, board:Board) -> list[tuple[int, int]]:
         moves = self._trace(board, row, col, self._BOTH, 2)
-        return [move for move in moves if not board.get_piece(move[0], move[1]).is_attacked[self._OPPONENT[self.color]]]
+        moves = [move for move in moves if not board.get_piece(move[0], move[1]).is_attacked[self._OPPONENT[self.color]]]
+        moves += self.check_castling(row, col, board)
+        return moves
 
 
 
@@ -218,16 +288,22 @@ class Queen(Piece):
     def __init__(self, color:str):
         super().__init__(color)
 
-    def possible_moves(self, row:int, col:int):
-        pass
+    def possible_moves(self, row:int, col:int, board:Board) -> list[tuple[int,int]]:
+        return self._trace(board, row, col, self._BOTH)
+
+    def attacks(self, row:int, col:int, board:Board) -> list[tuple[int, int]]:
+        return self._trace(board, row, col, self._BOTH, include_own=True)
 
 
 class Bishop(Piece):
     def __init__(self, color:str):
         super().__init__(color)
 
-    def possible_moves(self, row:int, col:int):
-        pass
+    def possible_moves(self, row:int, col:int, board:Board) -> list[tuple[int,int]]:
+        return self._trace(board, row, col, self._DIAGONALS)
+
+    def attacks(self, row:int, col:int, board:Board) -> list[tuple[int, int]]:
+        return self._trace(board, row, col, self._DIAGONALS, include_own=True)
 
 
 class Rook(Piece):
@@ -237,17 +313,59 @@ class Rook(Piece):
         super().__init__(color)
         self.has_moved = False
 
-    def possible_moves(self, row:int, col:int):
-        pass
+    def check_castling(self, row:int, col:int, board:Board) -> list[tuple[int, int]]:
+        if self.has_moved:
+            return []
+        opponent = self._OPPONENT[self.color]
+        for king_col in range(8):
+            king = board.get_piece(row, king_col)
+            if isinstance(king, King) and king.color == self.color:
+                break
+        else:
+            return []
+        if king.has_moved:
+            return []
+        step = 1 if col > king_col else -1
+        between = range(king_col + step, col, step)
+        if not all(board.get_piece(row, c).is_empty for c in between):
+            return []
+        path = (king_col, king_col + step, king_col + 2 * step)
+        if not all(_verify_pos(row, c) for c in path):
+            return []
+        if all(not board.get_piece(row, c).is_attacked[opponent] for c in path):
+            return [(row, king_col + step)]
+        return []
+
+    def possible_moves(self, row:int, col:int, board:Board) -> list[tuple[int,int]]:
+        moves = self._trace(board, row, col, self._STRAIGHTS)
+        moves += self.check_castling(row, col, board)
+        return moves
+
+    def attacks(self, row:int, col:int, board:Board) -> list[tuple[int, int]]:
+        return self._trace(board, row, col, self._STRAIGHTS, include_own=True)
 
 
 class Knight(Piece):
+    _VECTORS = [(2, 1), (2, -1), (-2, 1), (-2, -1),
+                (1, 2), (1, -2), (-1, 2), (-1, -2)]
 
     def __init__(self, color:str):
         super().__init__(color)
 
-    def possible_moves(self, row:int, col:int):
-        pass
+    def possible_moves(self, row:int, col:int, board:Board) -> list[tuple[int,int]]:
+        moves = []
+        for v in self._VECTORS:
+            r, c = row + v[0], col + v[1]
+            if not _verify_pos(r, c):
+                continue
+            piece = board.get_piece(r, c)
+            if piece.is_empty or piece.color == self._OPPONENT[self.color]:
+                moves.append((r, c))
+        return moves
+
+    def attacks(self, row:int, col:int, board:Board) -> list[tuple[int, int]]:
+        return [(row + v[0], col + v[1]) for v in self._VECTORS
+                if _verify_pos(row + v[0], col + v[1])]
 
 
 DEFAULT_LAYOUT = [['r','n','b','q','k','b','n','r'],
