@@ -223,3 +223,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# История игр (создаётся при работе приложения)
+src/chess/history.json
